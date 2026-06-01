@@ -93,7 +93,7 @@
   #chat {
     display: flex; flex-direction: column; gap: 14px; flex: 1;
     overflow-y: auto; padding: 4px 4px 4px 0; min-height: 300px; max-height: 520px;
-    scroll-behavior: smooth;
+    scroll-behavior: smooth; position: relative; z-index: 5;
   }
   #chat::-webkit-scrollbar { width: 6px; }
   #chat::-webkit-scrollbar-track { background: transparent; }
@@ -147,7 +147,7 @@
   .cover-card p { font-size: 13px; margin-top: 8px; color: var(--ink-soft); line-height: 1.3; word-break: break-word; font-family: 'Patrick Hand', cursive; }
 
   /* Pills */
-  #quick { display: flex; gap: 6px; flex-wrap: wrap; padding: 0 18px 4px; }
+  #quick { display: flex; gap: 6px; flex-wrap: wrap; padding: 0 18px 4px; position: relative; z-index: 5; }
   .pill {
     font-family: 'Kalam', sans-serif; font-size: 13px; font-weight: 700;
     padding: 6px 14px; border-radius: 99px; border: 1.5px solid;
@@ -160,9 +160,10 @@
 
   /* Input */
   #irow {
-    display: flex; gap: 8px; padding: 0 18px;
+    display: flex; gap: 8px;
     border: 2px solid var(--ink); border-radius: 14px; padding: 6px;
     background: #fff; box-shadow: 3px 3px 0 0 rgba(0,0,0,.08);
+    position: relative; z-index: 5;
   }
   #inp {
     flex: 1; border: none; background: transparent;
@@ -241,7 +242,7 @@
     border-radius: 18px; z-index: 1; opacity: 0;
     transition: opacity .6s ease-out .8s;
   }
-  .stage.opened ~ .decor, .decor.shown { opacity: .9; }
+  .stage.opened ~ .decor, .decor.shown { opacity: .45; }
   .decor .corner { position: absolute; width: 120px; height: 120px; }
   .decor .corner.tl { top: 0; left: 0; }
   .decor .corner.tr { top: 0; right: 0; transform: scaleX(-1); }
@@ -1381,7 +1382,6 @@ const pelmet = document.getElementById('pelmet');
 let history = [];
 let lastSendTime = 0;
 let currentGenre = null;
-let curtainTimer1, curtainTimer2, curtainTimer3;
 
 // Render mascots
 document.getElementById('mascotHeader').innerHTML = mascotSVG(56, 66);
@@ -1405,13 +1405,27 @@ renderPills();
 /* ===================================================================== */
 /* CURTAIN ANIMATION                                                      */
 /* ===================================================================== */
+let curtainTimer1, curtainTimer2, curtainTimer3;
+
+function applyCurtainTheme(theme) {
+  const curtainBg = `linear-gradient(180deg, transparent 0 calc(100% - 14px), rgba(0,0,0,.4) calc(100% - 14px) 100%), repeating-linear-gradient(90deg, ${theme.plis[0]} 0 14px, ${theme.plis[1]} 14px 18px, ${theme.plis[2]} 18px 32px, ${theme.plis[3]} 32px 36px)`;
+  curtainL.style.background = curtainBg;
+  curtainR.style.background = curtainBg;
+  curtainL.innerHTML = curtainPatternSVG(theme.pattern, theme.trim);
+  curtainR.innerHTML = curtainPatternSVG(theme.pattern, theme.trim);
+  stage.style.setProperty('--trim', theme.trim);
+  stage.style.setProperty('--trim-dark', theme.trimDark);
+  stage.style.setProperty('--seam', theme.plis[3]);
+  pelmet.style.background = theme.pelmet;
+}
+
 function triggerCurtain(genreId) {
   clearTimeout(curtainTimer1);
   clearTimeout(curtainTimer2);
   clearTimeout(curtainTimer3);
 
+  stage.style.display = '';
   const theme = CURTAIN_THEMES[genreId] || CURTAIN_THEMES.default;
-  const curtainBg = `linear-gradient(180deg, transparent 0 calc(100% - 14px), rgba(0,0,0,.4) calc(100% - 14px) 100%), repeating-linear-gradient(90deg, ${theme.plis[0]} 0 14px, ${theme.plis[1]} 14px 18px, ${theme.plis[2]} 18px 32px, ${theme.plis[3]} 32px 36px)`;
 
   // 1) Close curtains fast
   stage.classList.add('closing');
@@ -1420,21 +1434,11 @@ function triggerCurtain(genreId) {
 
   // 2) Swap theme behind closed curtains
   curtainTimer1 = setTimeout(() => {
-    curtainL.style.background = curtainBg;
-    curtainR.style.background = curtainBg;
-    curtainL.innerHTML = curtainPatternSVG(theme.pattern, theme.trim);
-    curtainR.innerHTML = curtainPatternSVG(theme.pattern, theme.trim);
-    stage.style.setProperty('--trim', theme.trim);
-    stage.style.setProperty('--trim-dark', theme.trimDark);
-    stage.style.setProperty('--seam', theme.plis[3]);
-    pelmet.style.background = theme.pelmet;
+    applyCurtainTheme(theme);
     stage.classList.remove('closing');
 
-    // Update decor
     const gData = GENRES.find(x => x.id === genreId) || GENRES[0];
     decor.innerHTML = genreDecorHTML(genreId, gData.solid);
-
-    // Update chat background tint
     if (gData.dark) {
       chatWrap.style.background = 'linear-gradient(160deg, rgba(40,40,55,.18), rgba(255,255,255,.25))';
     } else {
@@ -1443,15 +1447,24 @@ function triggerCurtain(genreId) {
   }, 600);
 
   // 3) Reopen curtains slowly
-  curtainTimer2 = setTimeout(() => {
-    stage.classList.add('opened');
-  }, 850);
+  curtainTimer2 = setTimeout(() => { stage.classList.add('opened'); }, 850);
 
-  // 4) Show decor
+  // 4) Show decor, then hide stage completely
   curtainTimer3 = setTimeout(() => {
     decor.classList.add('shown');
+    setTimeout(() => { stage.style.display = 'none'; }, 600);
   }, 1800);
 }
+
+// Entrance animation: curtains closed on arrival, then open dramatically
+(function initCurtains() {
+  const theme = CURTAIN_THEMES.default;
+  applyCurtainTheme(theme);
+  stage.style.display = '';
+  stage.classList.remove('opened');
+  setTimeout(() => { stage.classList.add('opened'); }, 800);
+  setTimeout(() => { stage.style.display = 'none'; }, 2800);
+})();
 
 /* ===================================================================== */
 /* DARK MODE                                                              */
@@ -1475,7 +1488,6 @@ function clearChat() {
   history = [];
   currentGenre = null;
   chatWrap.style.background = '';
-  stage.classList.remove('opened', 'closing');
   decor.classList.remove('shown');
   decor.innerHTML = '';
   renderPills();
@@ -1511,12 +1523,25 @@ function fmt(t) {
 }
 
 async function fetchCover(title) {
+  // Try Open Library search API
+  try {
+    const resp = await fetch('https://openlibrary.org/search.json?q=' + encodeURIComponent(title) + '&limit=1&fields=cover_i');
+    if (resp.ok) {
+      const data = await resp.json();
+      const coverId = data.docs?.[0]?.cover_i;
+      if (coverId) return 'https://covers.openlibrary.org/b/id/' + coverId + '-L.jpg';
+    }
+  } catch {}
+  // Fallback: Google Books API
   try {
     const resp = await fetch('https://www.googleapis.com/books/v1/volumes?q=intitle:' + encodeURIComponent(title) + '&maxResults=1');
-    const data = await resp.json();
-    const img = data.items?.[0]?.volumeInfo?.imageLinks?.thumbnail;
-    return img ? img.replace('http://', 'https://') : null;
-  } catch { return null; }
+    if (resp.ok) {
+      const data = await resp.json();
+      const img = data.items?.[0]?.volumeInfo?.imageLinks?.thumbnail;
+      if (img) return img.replace('http://', 'https://');
+    }
+  } catch {}
+  return null;
 }
 
 async function addCovers(titles) {
