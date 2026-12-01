@@ -131,6 +131,10 @@
     border: 1.5px solid var(--ink); margin-left: 4px;
   }
 
+  .not-cdi {
+    font-family: 'Patrick Hand', cursive; font-size: 11px; color: var(--ink-soft);
+    border: 1.5px dashed var(--ink-faint); border-radius: 4px; padding: 0 5px; margin-left: 3px;
+  }
   .typing-text { font-size: 13px; color: var(--ink-soft); font-style: italic; animation: pulse 1.5s ease-in-out infinite; font-family: 'Patrick Hand', cursive; }
   @keyframes pulse { 0%,100% { opacity: .3; } 50% { opacity: 1; } }
 
@@ -1544,6 +1548,62 @@ async function fetchCover(title) {
   return null;
 }
 
+/* ===================================================================== */
+/* VÉRIFICATION DES TITRES DANS LE CATALOGUE                              */
+/* ===================================================================== */
+function normTitle(s) {
+  return s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ').trim();
+}
+const STOPWORDS = new Set(['le','la','les','l','un','une','des','de','du','d','et','a','au','aux','en','the','of','tome','t']);
+const CATALOGUE_INDEX = CATALOGUE.split('\n').map(line => {
+  const [title = '', author = '', cote = ''] = line.split('|').map(s => s.trim());
+  const n = normTitle(title);
+  return { title, author, cote, n, tokens: n.split(' ').filter(w => w && !STOPWORDS.has(w)) };
+}).filter(b => b.n);
+
+function findInCatalogue(raw) {
+  const n = normTitle(raw);
+  if (!n) return null;
+  const exact = CATALOGUE_INDEX.find(b => b.n === n);
+  if (exact) return exact;
+  // Titre partiel (ex. "Eragon" pour "Eragon. 1 L'héritage"), sur des mots entiers
+  if (n.length >= 4) {
+    const part = CATALOGUE_INDEX.find(b =>
+      (' ' + b.n + ' ').includes(' ' + n + ' ') ||
+      (b.n.length >= 6 && (' ' + n + ' ').includes(' ' + b.n + ' ')));
+    if (part) return part;
+    // Série numérotée (ex. "Harry Potter à l'école des sorciers" pour "Harry Potter 1")
+    const serie = CATALOGUE_INDEX.find(b => {
+      const core = b.n.replace(/( \d+)+$/, '');
+      return core !== b.n && core.length >= 6 && (n + ' ').startsWith(core + ' ');
+    });
+    if (serie) return serie;
+  }
+  // Correspondance approchée sur les mots significatifs
+  const toks = n.split(' ').filter(w => w && !STOPWORDS.has(w));
+  if (!toks.length) return null;
+  let best = null, bestScore = 0;
+  for (const b of CATALOGUE_INDEX) {
+    if (!b.tokens.length) continue;
+    const set = new Set(b.tokens);
+    const hit = toks.filter(t => set.has(t)).length;
+    const score = hit / toks.length;
+    if (score >= 0.8 && hit / b.tokens.length >= 0.5 && score > bestScore) { best = b; bestScore = score; }
+  }
+  return best;
+}
+
+function checkTitles(reply) {
+  const found = [], unknown = [];
+  const titles = [...new Set([...reply.matchAll(/\*\*(.*?)\*\*/g)].map(m => m[1].trim()))];
+  titles.forEach(t => {
+    const b = findInCatalogue(t);
+    if (b) found.push(t); else unknown.push(t);
+  });
+  return { found, unknown };
+}
+
 async function addCovers(titles) {
   if (!titles.length) return;
   const results = await Promise.all(titles.map(async t => ({ title: t, url: await fetchCover(t) })));
@@ -1591,7 +1651,8 @@ Voici le catalogue COMPLET des livres disponibles au CDI (format: Titre | Auteur
 ${CATALOGUE}
 
 RÈGLES :
-- Recommande EXCLUSIVEMENT des livres présents dans le catalogue ci-dessus, en privilégiant les livres en français.
+- Recommande EXCLUSIVEMENT des livres présents dans le catalogue ci-dessus, en privilégiant les livres en français. Ne propose JAMAIS un livre de mémoire, même célèbre, s'il n'est pas dans cette liste : le CDI ne l'a pas.
+- Copie le titre EXACTEMENT comme il est écrit dans le catalogue, et donne la cote indiquée dans le catalogue. Chaque titre que tu mets en gras est vérifié automatiquement dans la liste.
 - Propose 1 à 3 livres par réponse.
 - SOIS LOQUACE : Pour chaque livre, ne te contente pas d'un résumé. Décris l'ambiance du livre (est-ce sombre, héroïque, drôle, mystérieux ?), parle des émotions que l'élève va ressentir.
 - ARGUMENTE : Explique précisément pourquoi ce livre correspond à la demande. "Si tu aimes l'aventure, ce livre va te transporter parce que..."
@@ -1602,42 +1663,63 @@ RÈGLES :
 - SÉCURITÉ : Ce chatbot est destiné à des ENFANTS de 11 à 15 ans. N'invente JAMAIS le contenu d'un livre si tu ne le connais pas précisément. Ne mentionne JAMAIS de violence sexuelle, viol, contenu sexuel, drogue ou contenu choquant. Si tu n'es pas sûr du contenu exact d'un livre, décris seulement le genre et l'ambiance générale sans inventer l'intrigue.
 - Réponds toujours en français.`;
 
-  const payload = {
-    model: 'claude-haiku-4-5-20251001',
-    max_tokens: 1000,
-    system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
-    messages: history.slice(-12)
-  };
-
-  try {
-    let resp = await fetch('/api/chat', {
+  async function askClaude(messages) {
+    const payload = {
+      model: 'claude-haiku-4-5-20251001',
+      max_tokens: 1000,
+      temperature: 0.4,
+      system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
+      messages
+    };
+    const post = () => fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
+    let resp = await post();
     if (resp.status === 429) {
       await new Promise(r => setTimeout(r, 2000));
-      resp = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
+      resp = await post();
     }
     const data = await resp.json();
-    if (data.error) {
+    if (data.error) { console.error('API error:', data.error); return null; }
+    return data.content?.[0]?.text || null;
+  }
+
+  try {
+    const baseMessages = history.slice(-12);
+    let reply = await askClaude(baseMessages);
+    if (!reply) {
       document.getElementById('typ')?.remove();
       addMsg('bot', "Désolé, il y a eu un souci technique. Réessaie dans un instant !");
-      console.error('API error:', data.error);
       sbtn.disabled = false;
       inp.focus();
       return;
     }
-    const reply = data.content?.[0]?.text || "Oups, une erreur s'est produite. Réessaie !";
+
+    // Vérification : chaque titre en gras doit exister dans le catalogue du CDI
+    let check = checkTitles(reply);
+    if (check.unknown.length) {
+      const typ = document.querySelector('#typ .typing-text');
+      if (typ) typ.textContent = 'Le Guide vérifie ses étagères…';
+      const fixed = await askClaude([
+        ...baseMessages,
+        { role: 'assistant', content: reply },
+        { role: 'user', content: `[Vérification automatique du CDI] Ces titres N'EXISTENT PAS dans le catalogue : ${check.unknown.map(t => '« ' + t + ' »').join(', ')}. Réécris ta réponse complète en les remplaçant par des livres qui figurent réellement dans le catalogue, avec le titre copié exactement comme dans la liste. Ne mentionne pas cette vérification.` }
+      ]);
+      if (fixed) { reply = fixed; check = checkTitles(reply); }
+    }
+
+    // Les titres toujours introuvables ne sont plus présentés comme des recommandations
+    let shown = reply;
+    check.unknown.forEach(t => {
+      shown = shown.split('**' + t + '**').join(t + ' <span class="not-cdi">pas au CDI</span>');
+    });
+
     document.getElementById('typ')?.remove();
-    addMsg('bot', fmt(reply));
+    addMsg('bot', fmt(shown));
     history.push({ role: 'assistant', content: reply });
-    const titles = [...reply.matchAll(/\*\*(.*?)\*\*/g)].map(m => m[1]);
-    addCovers(titles);
+    addCovers(check.found);
   } catch(e) {
     document.getElementById('typ')?.remove();
     addMsg('bot', "Erreur de connexion. Réessaie dans un instant !");
