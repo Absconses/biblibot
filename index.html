@@ -135,6 +135,7 @@
     font-family: 'Patrick Hand', cursive; font-size: 11px; color: var(--ink-soft);
     border: 1.5px dashed var(--ink-faint); border-radius: 4px; padding: 0 5px; margin-left: 3px;
   }
+  .err-code { font-family: 'JetBrains Mono', monospace; font-size: 10px; color: var(--ink-faint); }
   .typing-text { font-size: 13px; color: var(--ink-soft); font-style: italic; animation: pulse 1.5s ease-in-out infinite; font-family: 'Patrick Hand', cursive; }
   @keyframes pulse { 0%,100% { opacity: .3; } 50% { opacity: 1; } }
 
@@ -1673,6 +1674,18 @@ function addTyping() {
 
 addMsg('bot', 'Bonjour cher &eacute;l&egrave;ve de Dupanloup !<br><br>Je suis ton <strong>Guide de Lecture</strong>, un biblioth&eacute;caire passionn&eacute; et cultiv&eacute;. Dis-moi ce que tu aimes &mdash; aventure, frissons, rires, myst&egrave;res &mdash; et je te d&eacute;nicherai <em>le</em> livre qui va te captiver !');
 
+// L'API exige une conversation qui commence par l'élève et alterne élève / Guide.
+function cleanMessages(msgs) {
+  const out = [];
+  msgs.forEach(m => {
+    if (!out.length && m.role !== 'user') return;
+    const last = out[out.length - 1];
+    if (last && last.role === m.role) last.content += '\n\n' + m.content;
+    else out.push({ role: m.role, content: m.content });
+  });
+  return out;
+}
+
 async function send() {
   const txt = inp.value.trim();
   if (!txt) return;
@@ -1703,6 +1716,8 @@ RÈGLES :
 - SÉCURITÉ : Ce chatbot est destiné à des ENFANTS de 11 à 15 ans. N'invente JAMAIS le contenu d'un livre si tu ne le connais pas précisément. Ne mentionne JAMAIS de violence sexuelle, viol, contenu sexuel, drogue ou contenu choquant. Si tu n'es pas sûr du contenu exact d'un livre, décris seulement le genre et l'ambiance générale sans inventer l'intrigue.
 - Réponds toujours en français.`;
 
+  // Renvoie { text } ou { error: { type, message } }.
+  // Réessaie automatiquement si l'API est saturée (trop de questions en même temps).
   async function askClaude(messages) {
     const payload = {
       model: 'claude-haiku-4-5-20251001',
@@ -1711,43 +1726,72 @@ RÈGLES :
       system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
       messages
     };
-    const post = () => fetch('/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    let resp = await post();
-    if (resp.status === 429) {
-      await new Promise(r => setTimeout(r, 2000));
-      resp = await post();
+    const waits = [3000, 8000, 15000];
+    for (let attempt = 0; ; attempt++) {
+      let resp, data;
+      try {
+        resp = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        data = await resp.json();
+      } catch (e) {
+        data = { error: { type: 'network_error', message: String(e) } };
+      }
+      const err = data?.error ? (typeof data.error === 'string' ? { type: 'server_error', message: data.error } : data.error) : null;
+      if (!err) {
+        const text = data?.content?.[0]?.text;
+        return text ? { text } : { error: { type: 'empty_response', message: 'Réponse vide' } };
+      }
+      console.error('API error:', resp?.status, err);
+      const retryable = [429, 500, 502, 503, 504, 529].includes(resp?.status) ||
+        ['rate_limit_error', 'overloaded_error', 'api_error', 'network_error'].includes(err.type);
+      if (!retryable || attempt >= waits.length) return { error: err };
+      const typ = document.querySelector('#typ .typing-text');
+      if (typ) typ.textContent = 'Beaucoup de lecteurs en ce moment… le Guide patiente un peu';
+      await new Promise(r => setTimeout(r, waits[attempt]));
     }
-    const data = await resp.json();
-    if (data.error) { console.error('API error:', data.error); return null; }
-    return data.content?.[0]?.text || null;
+  }
+
+  function errorMessage(err) {
+    const code = '<br><span class="err-code">code : ' + (err.type || 'inconnu') + '</span>';
+    if (err.type === 'rate_limit_error' || err.type === 'overloaded_error')
+      return "Il y a beaucoup de questions en même temps ! Attends une minute puis réessaie." + code;
+    if (err.type === 'network_error')
+      return "Erreur de connexion. Vérifie Internet puis réessaie." + code;
+    return "Désolé, il y a eu un souci technique. Réessaie dans un instant !" + code;
+  }
+
+  function fail(err) {
+    document.getElementById('typ')?.remove();
+    // On retire la question sans réponse pour que la conversation reste valide
+    if (history.length && history[history.length - 1].role === 'user') history.pop();
+    addMsg('bot', errorMessage(err));
   }
 
   try {
-    const baseMessages = history.slice(-12);
-    let reply = await askClaude(baseMessages);
-    if (!reply) {
-      document.getElementById('typ')?.remove();
-      addMsg('bot', "Désolé, il y a eu un souci technique. Réessaie dans un instant !");
+    const baseMessages = cleanMessages(history.slice(-12));
+    const first = await askClaude(baseMessages);
+    if (first.error) {
+      fail(first.error);
       sbtn.disabled = false;
       inp.focus();
       return;
     }
+    let reply = first.text;
 
     // Vérification : chaque titre en gras doit exister dans le catalogue du CDI
     let check = checkTitles(reply);
     if (check.unknown.length) {
       const typ = document.querySelector('#typ .typing-text');
       if (typ) typ.textContent = 'Le Guide vérifie ses étagères…';
-      const fixed = await askClaude([
+      const fixedRes = await askClaude([
         ...baseMessages,
         { role: 'assistant', content: reply },
         { role: 'user', content: `[Vérification automatique du CDI] Ces titres N'EXISTENT PAS dans le catalogue : ${check.unknown.map(t => '« ' + t + ' »').join(', ')}. Réécris ta réponse complète en les remplaçant par des livres qui figurent réellement dans le catalogue, avec le titre copié exactement comme dans la liste. Ne mentionne pas cette vérification.` }
       ]);
-      if (fixed) { reply = fixed; check = checkTitles(reply); }
+      if (fixedRes.text) { reply = fixedRes.text; check = checkTitles(reply); }
     }
 
     // Les titres toujours introuvables ne sont plus présentés comme des recommandations
@@ -1761,8 +1805,8 @@ RÈGLES :
     history.push({ role: 'assistant', content: reply });
     addCovers(check.found);
   } catch(e) {
-    document.getElementById('typ')?.remove();
-    addMsg('bot', "Erreur de connexion. Réessaie dans un instant !");
+    console.error(e);
+    fail({ type: 'client_error', message: String(e) });
   }
   sbtn.disabled = false;
   inp.focus();
