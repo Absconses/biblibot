@@ -135,6 +135,10 @@
     font-family: 'Patrick Hand', cursive; font-size: 11px; color: var(--ink-soft);
     border: 1.5px dashed var(--ink-faint); border-radius: 4px; padding: 0 5px; margin-left: 3px;
   }
+  .privacy-note {
+    font-family: 'Patrick Hand', cursive; font-size: 12px; color: var(--ink-soft);
+    text-align: center; margin-top: -6px; position: relative; z-index: 5;
+  }
   .err-code { font-family: 'JetBrains Mono', monospace; font-size: 10px; color: var(--ink-faint); }
   .typing-text { font-size: 13px; color: var(--ink-soft); font-style: italic; animation: pulse 1.5s ease-in-out infinite; font-family: 'Patrick Hand', cursive; }
   @keyframes pulse { 0%,100% { opacity: .3; } 50% { opacity: 1; } }
@@ -375,6 +379,7 @@
       <input id="inp" type="text" placeholder="Dis-moi ce que tu aimes…" onkeydown="if(event.key==='Enter')send()" />
       <button id="sbtn" onclick="send()">Envoyer ➜</button>
     </div>
+    <p class="privacy-note">Ne donne jamais ton nom, ton adresse ou d'informations personnelles au Guide.</p>
     <div class="decor" id="decor"></div>
     <div class="stage" id="stage">
       <div class="curtain left" id="curtainL"></div>
@@ -1745,7 +1750,7 @@ RÈGLES :
         return text ? { text } : { error: { type: 'empty_response', message: 'Réponse vide' } };
       }
       console.error('API error:', resp?.status, err);
-      const retryable = [429, 500, 502, 503, 504, 529].includes(resp?.status) ||
+      const retryable = err.type !== 'daily_quota_error' && [429, 500, 502, 503, 504, 529].includes(resp?.status) ||
         ['rate_limit_error', 'overloaded_error', 'api_error', 'network_error'].includes(err.type);
       if (!retryable || attempt >= waits.length) return { error: err };
       const typ = document.querySelector('#typ .typing-text');
@@ -1758,6 +1763,8 @@ RÈGLES :
     const code = '<br><span class="err-code">code : ' + (err.type || 'inconnu') + '</span>';
     if (err.type === 'rate_limit_error' || err.type === 'overloaded_error')
       return "Il y a beaucoup de questions en même temps ! Attends une minute puis réessaie." + code;
+    if (err.type === 'daily_quota_error')
+      return "Le Guide a répondu à énormément de questions aujourd'hui et se repose. Reviens un peu plus tard !" + code;
     if (/credit balance/i.test(err.message || ''))
       return "Le Guide de Lecture fait une petite pause. Préviens ton professeur documentaliste !<br><span class=\"err-code\">code : crédit API épuisé</span>";
     if (err.type === 'network_error')
