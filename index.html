@@ -1758,6 +1758,8 @@ RÈGLES :
     const code = '<br><span class="err-code">code : ' + (err.type || 'inconnu') + '</span>';
     if (err.type === 'rate_limit_error' || err.type === 'overloaded_error')
       return "Il y a beaucoup de questions en même temps ! Attends une minute puis réessaie." + code;
+    if (/credit balance/i.test(err.message || ''))
+      return "Le Guide de Lecture fait une petite pause. Préviens ton professeur documentaliste !<br><span class=\"err-code\">code : crédit API épuisé</span>";
     if (err.type === 'network_error')
       return "Erreur de connexion. Vérifie Internet puis réessaie." + code;
     return "Désolé, il y a eu un souci technique. Réessaie dans un instant !" + code;
